@@ -1,8 +1,17 @@
-## Zigbee low-power firmware for ESP32-C6
+# IKEA UPPÅTVIND Smart Air Purifier (ESP32-C6)
 
-The [Zigbee firmware](zigbee/README.md) provides native ZHA fan and sensor control, sleepy end-device operation, and a wireless maintenance/OTA path. The original Wi-Fi firmware below remains available.
+Two ESPHome firmware options are available for the ESP32-C6 SuperMini:
 
-# Ikea UPPÅTVIND Smart Air Purifier (ESP32-C6)
+| Firmware | Configuration | Connectivity |
+| --- | --- | --- |
+| **[Zigbee low power](zigbee/README.md)** | [`zigbee/uppatvind-zigbee.yaml`](zigbee/uppatvind-zigbee.yaml) | Native ZHA fan / sensors; Wi-Fi enabled for OTA maintenance and recovery |
+| Original Wi-Fi | [`uppatvind-esp32c6.yaml`](uppatvind-esp32c6.yaml) | ESPHome API / web interface, BLE provisioning and fallback hotspot |
+
+The Zigbee version is a sleepy end device with physical fan-speed feedback, AHT20/BMP280 sensors and a wireless maintenance path. GPIOs, calibration and maintenance timings remain configurable in YAML. Build from source with your own ignored `secrets.yaml`; personal backups and credential-bearing firmware binaries are not published. See the [Zigbee setup and configuration guide](zigbee/README.md).
+
+The instructions below describe the **original Wi-Fi firmware**. Its BLE provisioning and fallback hotspot are not part of the Zigbee build.
+
+## Original Wi-Fi firmware
 
 A custom firmware setup to make the IKEA UPPÅTVIND air purifier "smart" using an **ESP32-C6 SuperMini** and ESPHome.
 

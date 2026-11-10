@@ -16,12 +16,29 @@
 #   - SCL -> GPIO22
 #
 # Note: ESP32-C6 pins are 3.3V while UPPÅTVIND uses 5V logic.
-# A level shifter is recommended but optional.
+# Verify signal voltage levels before connecting GPIOs; ESP32-C6 inputs are not 5V tolerant.
+
+substitutions:
+  device_name: uppatvind-esp32c6
+  device_friendly_name: "UPPÅTVIND Air Purifier"
+  button_gpio: "0"
+  feedback_gpio: "1"
+  i2c_sda_gpio: GPIO21
+  i2c_scl_gpio: GPIO22
+  bmp280_address: "0x77"
+  sensor_update_interval: 60s
+  aht20_temperature_offset: "-1.21"
+  bmp280_temperature_offset: "-1.60"
+  humidity_offset: "0.0"
+  pressure_offset: "-2.88"
+  boot_maintenance_seconds: "120"
+  maintenance_seconds: "600"
+  feedback_interval_ms: "2000"
 
 esphome:
-  name: uppatvind-esp32c6
+  name: ${device_name}
   loop_interval: 16ms
-  friendly_name: "UPPÅTVIND Air Purifier"
+  friendly_name: ${device_friendly_name}
 
 esp32:
   variant: esp32c6
@@ -68,8 +85,8 @@ web_server:
 
 # I2C bus for AHT20+BMP280 sensors
 i2c:
-  sda: GPIO21
-  scl: GPIO22
+  sda: ${i2c_sda_gpio}
+  scl: ${i2c_scl_gpio}
   scan: true
   id: bus_a
 
@@ -91,15 +108,15 @@ sensor:
       endpoint: 10
       cluster: device_class
       filters:
-        - offset: -1.21  # 2026-11-10: 24.2 C reference in normal Zigbee mode
+        - offset: ${aht20_temperature_offset}  # 2026-11-10: 24.2 C reference in normal Zigbee mode
     humidity:
       name: "Humidity"
       id: aht20_humidity
       endpoint: 11
       cluster: device_class
       filters:
-        - offset: 0.0
-    update_interval: 60s
+        - offset: ${humidity_offset}
+    update_interval: ${sensor_update_interval}
 
   # BMP280 Temperature and Pressure Sensor
   - platform: bmp280_i2c
@@ -110,16 +127,16 @@ sensor:
       cluster: device_class
       oversampling: 16x
       filters:
-        - offset: -1.60  # 2026-11-10: 24.2 C reference in normal Zigbee mode
+        - offset: ${bmp280_temperature_offset}  # 2026-11-10: 24.2 C reference in normal Zigbee mode
     pressure:
       name: "Atmospheric Pressure"
       endpoint: 13
       cluster: device_class
       id: bmp280_pressure
       filters:
-        - offset: -2.88  # 2026-11-10: local barometer 14.568 psi = 1004.43 hPa
-    address: 0x77  # Common address, may be 0x76 on some boards
-    update_interval: 60s
+        - offset: ${pressure_offset}  # 2026-11-10: local barometer 14.568 psi = 1004.43 hPa
+    address: ${bmp280_address}  # Common address, may be 0x76 on some boards
+    update_interval: ${sensor_update_interval}
 
   # Sensors removed for optimization: wifi_signal, uptime
 
@@ -165,6 +182,11 @@ zigbee:
 uppatvind_control:
   id: control
   zigbee_id: zb
+  button_pin: ${button_gpio}
+  feedback_pin: ${feedback_gpio}
+  boot_maintenance_seconds: ${boot_maintenance_seconds}
+  maintenance_seconds: ${maintenance_seconds}
+  feedback_interval_ms: ${feedback_interval_ms}
   name: "UPPÅTVIND Fan"
   restore_mode: NO_RESTORE
   led_id: led1
