@@ -24,7 +24,7 @@ The migration_probe component provides authenticated, read-only flash/status end
 
 ## Calibration and validation
 
-Temperature offsets are preserved from the previous installation. Lower controller heating can change the required offsets; recalibrate against a reference thermometer after reaching thermal equilibrium. Sleep percentage measures MCU light-sleep time, not whole-board current. Board LEDs/regulator and purifier motor power require a physical meter to quantify.
+Temperature was recalibrated on 2026-11-10 in normal Zigbee operation against a 24.2 C room reference: AHT20 offset -1.21 C, BMP280 offset -1.60 C. Pressure offset is -2.88 hPa, using a nearby barometer reading 14.568 psi (1004.43 hPa). Calibrate after thermal equilibrium with maintenance Wi-Fi off; Wi-Fi operation temporarily warms the sensors. Sleep percentage measures MCU light-sleep time, not whole-board current. Board LEDs/regulator and purifier motor power require a physical meter to quantify.
 
 The installation report and backup verification in outputs/uppatvind document live acceptance testing. No USB access or enclosure disassembly is needed for the migration performed here.
 

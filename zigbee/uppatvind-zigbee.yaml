@@ -91,7 +91,7 @@ sensor:
       endpoint: 10
       cluster: device_class
       filters:
-        - offset: -4.42
+        - offset: -1.21  # 2026-11-10: 24.2 C reference in normal Zigbee mode
     humidity:
       name: "Humidity"
       id: aht20_humidity
@@ -110,12 +110,14 @@ sensor:
       cluster: device_class
       oversampling: 16x
       filters:
-        - offset: -4.8
+        - offset: -1.60  # 2026-11-10: 24.2 C reference in normal Zigbee mode
     pressure:
       name: "Atmospheric Pressure"
       endpoint: 13
       cluster: device_class
       id: bmp280_pressure
+      filters:
+        - offset: -2.88  # 2026-11-10: local barometer 14.568 psi = 1004.43 hPa
     address: 0x77  # Common address, may be 0x76 on some boards
     update_interval: 60s
 
