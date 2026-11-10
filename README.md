@@ -1,3 +1,7 @@
+## Zigbee low-power firmware for ESP32-C6
+
+The [Zigbee firmware](zigbee/README.md) provides native ZHA fan and sensor control, sleepy end-device operation, and a wireless maintenance/OTA path. The original Wi-Fi firmware below remains available.
+
 # Ikea UPPÅTVIND Smart Air Purifier (ESP32-C6)
 
 A custom firmware setup to make the IKEA UPPÅTVIND air purifier "smart" using an **ESP32-C6 SuperMini** and ESPHome.

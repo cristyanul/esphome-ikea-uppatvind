@@ -1,0 +1,8 @@
+secrets.yaml
+**/secrets.yaml
+.esphome/
+**/.esphome/
+__pycache__/
+*.pyc
+*.bin
+.venv/
