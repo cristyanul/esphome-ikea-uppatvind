@@ -116,6 +116,8 @@ class ZigbeeComponent final : public Component {
   // Commissioning mode and deadline are accessed under the Zigbee stack lock.
   ezb_bdb_comm_mode_mask_t commissioning_mode_{EZB_BDB_MODE_INITIALIZATION};
   uint32_t next_commissioning_ms_{0};
+  // Joins aborted by the stack (leave without rejoin while pairing) since boot or the last join; Zigbee task only.
+  uint8_t aborted_joins_{0};
   // TODO: remove when esp-zigbee-lib fixes set_value before init
   bool string_attr_exists_(uint8_t endpoint_id, uint16_t cluster_id, uint8_t role, uint16_t attr_id);
 };

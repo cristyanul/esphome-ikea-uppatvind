@@ -11,6 +11,7 @@ ESP32-C6 firmware for this purifier's existing GPIO0 open-drain button, GPIO1 LE
 - Zigbee Low Power preserves its state. When enabled, Wi-Fi stops after the maintenance window, provided Zigbee, the feedback sensor and power management are healthy. BLE is not compiled in.
 - Wi-Fi Maintenance requests a ten-minute Wi-Fi window over Zigbee. Every reboot also opens a two-minute Wi-Fi window. Lost Zigbee connectivity or hardware initialization failure keeps Wi-Fi enabled for recovery.
 - Zigbee keeps retrying the saved network while Wi-Fi is available. A successful rejoin restores normal Zigbee operation and lets low-power mode turn Wi-Fi off when the maintenance window ends.
+- A join that the Zigbee stack aborts on a factory-new device is retried without a factory reset (the third in a row resets). Removal from the coordinator still resets. The reset reason and the previous boot's last Zigbee signals are logged every minute. A rejoin after reboot has taken up to about 100 seconds on the tested installation.
 - Native encrypted ESPHome API, password-authenticated OTA and the authenticated local web interface remain available during maintenance. The API key and OTA password can be preserved through migration.
 
 ## Build and update
@@ -83,6 +84,7 @@ Run the configuration regression checks with the same pinned environment:
 
 ```sh
 python -m unittest discover -s tests -v
+sh tests/run-zigbee-rejoin-test.sh components/zigbee
 ```
 
 These checks verify generated C++ defaults and overrides, and reject conflicting pins / invalid timings. They do not replace a full compile or hardware acceptance test.

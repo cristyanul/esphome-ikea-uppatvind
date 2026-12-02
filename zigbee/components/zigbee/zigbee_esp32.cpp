@@ -4,10 +4,15 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_attr.h"
 #include "esp_check.h"
+#include "esp_system.h"
 #include "nvs_flash.h"
+#include <algorithm>
+#include <cstring>
 #include "zigbee_attribute_esp32.h"
 #include "zigbee_esp32.h"
+#include "zigbee_leave_policy.h"
 #include "esphome/core/application.h"
 #include "esphome/core/log.h"
 #include "zigbee_helpers_esp32.h"
@@ -22,6 +27,44 @@ static constexpr uint32_t COMMISSIONING_RETRY_MS = 5000;
 static constexpr uint32_t COMMISSIONING_TIMEOUT_MS = 30000;
 
 static ZigbeeComponent *global_zigbee = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
+// Diagnostics: the last Zigbee signals survive a software reset (RTC memory, not flash), so the boot after an
+// unexpected reboot or wipe can log what led to it. Writers hold the Zigbee lock or run in the Zigbee task.
+static constexpr uint32_t ZB_TRACE_MAGIC = 0x5A42D1A7;
+static constexpr uint32_t ZB_TRACE_LEN = 32;
+struct ZbTraceEntry {
+  uint32_t ms;
+  uint16_t signal;
+  uint16_t status;
+};
+RTC_NOINIT_ATTR static uint32_t zb_trace_magic;     // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+RTC_NOINIT_ATTR static uint32_t zb_trace_next;      // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+RTC_NOINIT_ATTR static ZbTraceEntry zb_trace[ZB_TRACE_LEN];  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+static ZbTraceEntry zb_trace_previous[ZB_TRACE_LEN];  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+static uint32_t zb_trace_previous_next = 0;           // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+// Pseudo signal ids in the trace.
+static constexpr uint16_t ZB_TRACE_FACTORY_RESET = 0xFF01;
+static constexpr uint16_t ZB_TRACE_COMMISSION = 0xFF02;
+
+static void zb_trace_add(uint16_t signal, uint16_t status) {
+  if (zb_trace_magic != ZB_TRACE_MAGIC) {
+    zb_trace_magic = ZB_TRACE_MAGIC;
+    zb_trace_next = 0;
+  }
+  zb_trace[zb_trace_next % ZB_TRACE_LEN] = {millis(), signal, status};
+  zb_trace_next++;
+}
+
+static void zb_trace_dump_previous() {
+  ESP_LOGI(TAG, "Reset reason %d, Zigbee signals before this boot: %lu", static_cast<int>(esp_reset_reason()),
+           static_cast<unsigned long>(zb_trace_previous_next));
+  uint32_t count = std::min<uint32_t>(zb_trace_previous_next, ZB_TRACE_LEN);
+  for (uint32_t i = zb_trace_previous_next - count; i < zb_trace_previous_next; i++) {
+    const auto &e = zb_trace_previous[i % ZB_TRACE_LEN];
+    ESP_LOGI(TAG, "  #%lu t=%lums signal=0x%04x param=0x%04x", static_cast<unsigned long>(i),
+             static_cast<unsigned long>(e.ms), e.signal, e.status);
+  }
+}
 
 uint8_t *get_zcl_string(const char *str, uint8_t max_size, bool use_max_size) {
   uint8_t str_len = static_cast<uint8_t>(strlen(str));
@@ -63,6 +106,7 @@ void ZigbeeComponent::retry_commissioning_() {
     // Keep a retry armed even if the SDK never delivers a completion signal.
     this->schedule_commissioning_(mode, COMMISSIONING_TIMEOUT_MS);
     ESP_LOGI(TAG, "Starting Zigbee %s", mode == EZB_BDB_MODE_INITIALIZATION ? "initialization or rejoin" : "pairing");
+    zb_trace_add(ZB_TRACE_COMMISSION, mode);
     auto result = ezb_bdb_start_top_level_commissioning(mode);
     if (result != EZB_ERR_NONE) {
       ESP_LOGW(TAG, "Zigbee commissioning request failed (0x%x), will retry", static_cast<unsigned>(result));
@@ -74,12 +118,31 @@ void ZigbeeComponent::retry_commissioning_() {
 void ZigbeeComponent::mark_joined_() {
   this->joined_ = true;
   this->join_pending_ = true;
+  this->aborted_joins_ = 0;
   this->enable_loop_soon_any_context();
 }
 
 bool ZigbeeComponent::app_signal_handler(const ezb_app_signal_t *app_signal) {
   auto &zigbee = *global_zigbee;
   ezb_app_signal_type_t signal_type = ezb_app_signal_get_type(app_signal);
+  {
+    // Diagnostics: record each signal with the first payload byte of the signals whose payload starts with a status.
+    uint16_t param = 0xFFFF;
+    switch (signal_type) {
+      case EZB_BDB_SIGNAL_DEVICE_FIRST_START:
+      case EZB_BDB_SIGNAL_DEVICE_REBOOT:
+      case EZB_BDB_SIGNAL_STEERING:
+      case EZB_ZDO_SIGNAL_LEAVE:
+      case EZB_NWK_SIGNAL_NETWORK_STATUS:
+        param = *static_cast<const uint8_t *>(ezb_app_signal_get_params(app_signal));
+        break;
+      default:
+        break;
+    }
+    zb_trace_add(static_cast<uint16_t>(signal_type), param);
+    ESP_LOGI(TAG, "Zigbee signal %s (0x%02x) param=0x%02x", ezb_app_signal_to_string(signal_type),
+             static_cast<unsigned>(signal_type), static_cast<unsigned>(param));
+  }
   switch (signal_type) {
     case EZB_ZDO_SIGNAL_SKIP_STARTUP:
       ESP_LOGD(TAG, "Zigbee stack initialized");
@@ -122,12 +185,26 @@ bool ZigbeeComponent::app_signal_handler(const ezb_app_signal_t *app_signal) {
     case EZB_ZDO_SIGNAL_LEAVE: {
       const ezb_zdo_signal_leave_params_t *leave_params =
           (const ezb_zdo_signal_leave_params_t *) ezb_app_signal_get_params(app_signal);
-      zigbee.joined_ = false;
+      bool was_joined = zigbee.joined_.exchange(false);
       zigbee.join_pending_ = false;
-      if (leave_params->leave_type == EZB_ZDO_LEAVE_TYPE_RESET) {
-        esp_zigbee_factory_reset();  // triggers a reboot
-      } else {
-        zigbee.schedule_commissioning_(EZB_BDB_MODE_INITIALIZATION, 0);
+      switch (leave_action(leave_params->leave_type == EZB_ZDO_LEAVE_TYPE_RESET, was_joined, zigbee.factory_new_,
+                           zigbee.aborted_joins_)) {
+        case LeaveAction::REJOIN:
+          zigbee.schedule_commissioning_(EZB_BDB_MODE_INITIALIZATION, 0);
+          break;
+        case LeaveAction::RETRY_STEERING:
+          // The stack aborted the join of a factory-new device and already dropped that network, so there is
+          // nothing to wipe. Its STEERING failure signal follows and re-arms pairing; this covers a missing one.
+          zigbee.aborted_joins_++;
+          ESP_LOGW(TAG, "Zigbee join aborted by the stack (%u in a row), pairing again without a factory reset",
+                   static_cast<unsigned>(zigbee.aborted_joins_));
+          zigbee.schedule_commissioning_(EZB_BDB_MODE_NETWORK_STEERING, COMMISSIONING_RETRY_MS);
+          break;
+        case LeaveAction::FACTORY_RESET:
+          ESP_LOGW(TAG, "Left the Zigbee network without rejoin, factory reset");
+          zb_trace_add(ZB_TRACE_FACTORY_RESET, leave_params->leave_type);
+          esp_zigbee_factory_reset();  // triggers a reboot
+          break;
       }
     } break;
     case EZB_NWK_SIGNAL_NETWORK_STATUS: {
@@ -312,6 +389,14 @@ static void ezb_task(void *pv_parameters) {
 
 void ZigbeeComponent::setup() {
   global_zigbee = this;
+  // Keep the previous boot's signal trace and log it every minute (Wi-Fi and the API are often off in low power).
+  if (zb_trace_magic == ZB_TRACE_MAGIC) {
+    zb_trace_previous_next = zb_trace_next;
+    memcpy(zb_trace_previous, zb_trace, sizeof(zb_trace_previous));
+  }
+  zb_trace_magic = ZB_TRACE_MAGIC;
+  zb_trace_next = 0;
+  this->set_interval("zb_trace_dump", 60000, []() { zb_trace_dump_previous(); });
 
   esp_zigbee_platform_config_t platform_config = {
       .storage_partition_name = "nvs",
