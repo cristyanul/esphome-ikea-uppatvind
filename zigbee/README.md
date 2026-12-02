@@ -10,6 +10,7 @@ ESP32-C6 firmware for this purifier's existing GPIO0 open-drain button, GPIO1 LE
 - GPIO1 is measured by RMT in 60-ms windows every 2 seconds. The CPU and sleep locks are held only during capture and 100-ms button pulses. Commands use feedback, allow 2.5 seconds between presses and stop after eight attempts.
 - Zigbee Low Power preserves its state. When enabled, Wi-Fi stops after the maintenance window, provided Zigbee, the feedback sensor and power management are healthy. BLE is not compiled in.
 - Wi-Fi Maintenance requests a ten-minute Wi-Fi window over Zigbee. Every reboot also opens a two-minute Wi-Fi window. Lost Zigbee connectivity or hardware initialization failure keeps Wi-Fi enabled for recovery.
+- Zigbee keeps retrying the saved network while Wi-Fi is available. A successful rejoin restores normal Zigbee operation and lets low-power mode turn Wi-Fi off when the maintenance window ends.
 - Native encrypted ESPHome API, password-authenticated OTA and the authenticated local web interface remain available during maintenance. The API key and OTA password can be preserved through migration.
 
 ## Build and update

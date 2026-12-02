@@ -56,7 +56,6 @@ class ZigbeeComponent final : public Component {
   void add_attr(uint8_t endpoint_id, uint16_t cluster_id, uint8_t role, uint16_t attr_id, uint8_t max_size, T value);
 
   static bool app_signal_handler(const ezb_app_signal_t *app_signal);
-  static void esp_zigbee_alarm_bdb_commissioning(ezb_bdb_comm_mode_mask_t mode);
 
   void factory_reset();
 
@@ -73,6 +72,9 @@ class ZigbeeComponent final : public Component {
   bool is_joined() { return this->joined_; }
 
  protected:
+  void schedule_commissioning_(ezb_bdb_comm_mode_mask_t mode, uint32_t delay_ms);
+  void retry_commissioning_();
+  void mark_joined_();
   struct {
     uint8_t *model;
     uint8_t *manufacturer;
@@ -111,6 +113,9 @@ class ZigbeeComponent final : public Component {
   std::atomic<bool> joined_ = false;
   std::atomic<bool> join_pending_ = false;
   std::atomic<bool> factory_new_ = false;
+  // Commissioning mode and deadline are accessed under the Zigbee stack lock.
+  ezb_bdb_comm_mode_mask_t commissioning_mode_{EZB_BDB_MODE_INITIALIZATION};
+  uint32_t next_commissioning_ms_{0};
   // TODO: remove when esp-zigbee-lib fixes set_value before init
   bool string_attr_exists_(uint8_t endpoint_id, uint16_t cluster_id, uint8_t role, uint16_t attr_id);
 };

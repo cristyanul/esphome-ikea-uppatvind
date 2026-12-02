@@ -18,6 +18,8 @@
 namespace esphome::zigbee {
 
 static const char *const TAG = "zigbee";
+static constexpr uint32_t COMMISSIONING_RETRY_MS = 5000;
+static constexpr uint32_t COMMISSIONING_TIMEOUT_MS = 30000;
 
 static ZigbeeComponent *global_zigbee = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
@@ -47,27 +49,43 @@ void ZigbeeComponent::factory_reset() {
   esp_zigbee_lock_release();
 }
 
-void ZigbeeComponent::esp_zigbee_alarm_bdb_commissioning(ezb_bdb_comm_mode_mask_t mode) {
-  if (!esp_zigbee_lock_acquire(10 / portTICK_PERIOD_MS)) {
-    global_zigbee->set_timeout("zb_init", 100, [mode]() { ZigbeeComponent::esp_zigbee_alarm_bdb_commissioning(mode); });
-    App.wake_loop_threadsafe();
+void ZigbeeComponent::schedule_commissioning_(ezb_bdb_comm_mode_mask_t mode, uint32_t delay_ms) {
+  this->commissioning_mode_ = mode;
+  this->next_commissioning_ms_ = millis() + delay_ms;
+}
+
+void ZigbeeComponent::retry_commissioning_() {
+  if (!this->started_ || this->joined_ || !esp_zigbee_lock_acquire(10 / portTICK_PERIOD_MS)) {
     return;
   }
-  if (ezb_bdb_start_top_level_commissioning(mode) != EZB_ERR_NONE) {
-    ESP_LOGE(TAG, "Start top level commissioning failed!");
+  if (!this->joined_ && static_cast<int32_t>(millis() - this->next_commissioning_ms_) >= 0) {
+    auto mode = this->commissioning_mode_;
+    // Keep a retry armed even if the SDK never delivers a completion signal.
+    this->schedule_commissioning_(mode, COMMISSIONING_TIMEOUT_MS);
+    ESP_LOGI(TAG, "Starting Zigbee %s", mode == EZB_BDB_MODE_INITIALIZATION ? "initialization or rejoin" : "pairing");
+    auto result = ezb_bdb_start_top_level_commissioning(mode);
+    if (result != EZB_ERR_NONE) {
+      ESP_LOGW(TAG, "Zigbee commissioning request failed (0x%x), will retry", static_cast<unsigned>(result));
+    }
   }
   esp_zigbee_lock_release();
 }
 
+void ZigbeeComponent::mark_joined_() {
+  this->joined_ = true;
+  this->join_pending_ = true;
+  this->enable_loop_soon_any_context();
+}
+
 bool ZigbeeComponent::app_signal_handler(const ezb_app_signal_t *app_signal) {
-  static uint8_t steering_retry_count = 0;
+  auto &zigbee = *global_zigbee;
   ezb_app_signal_type_t signal_type = ezb_app_signal_get_type(app_signal);
   switch (signal_type) {
     case EZB_ZDO_SIGNAL_SKIP_STARTUP:
       ESP_LOGD(TAG, "Zigbee stack initialized");
       global_zigbee->started_ = true;
       global_zigbee->enable_loop_soon_any_context();
-      ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_INITIALIZATION);
+      zigbee.schedule_commissioning_(EZB_BDB_MODE_INITIALIZATION, 0);
       break;
     case EZB_BDB_SIGNAL_DEVICE_FIRST_START:
     case EZB_BDB_SIGNAL_DEVICE_REBOOT: {
@@ -75,62 +93,51 @@ bool ZigbeeComponent::app_signal_handler(const ezb_app_signal_t *app_signal) {
       if (status == EZB_BDB_STATUS_SUCCESS) {
         ESP_LOGD(TAG, "Device started up in %sfactory-reset mode", ezb_bdb_is_factory_new() ? "" : "non ");
         if (ezb_bdb_is_factory_new()) {
-          global_zigbee->factory_new_ = true;
-          ESP_LOGD(TAG, "Start network steering");
-          ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
+          zigbee.factory_new_ = true;
+          zigbee.schedule_commissioning_(EZB_BDB_MODE_NETWORK_STEERING, 0);
+        } else if (ezb_bdb_dev_joined()) {
+          ESP_LOGI(TAG, "Rejoined the saved Zigbee network");
+          zigbee.mark_joined_();
         } else {
-          ESP_LOGD(TAG, "Device rebooted");
-          global_zigbee->joined_ = true;
-          global_zigbee->join_pending_ = true;
-          global_zigbee->enable_loop_soon_any_context();
+          zigbee.schedule_commissioning_(EZB_BDB_MODE_INITIALIZATION, COMMISSIONING_RETRY_MS);
         }
       } else {
         ESP_LOGW(TAG, "The %s failed with status(0x%02x), please retry", ezb_app_signal_to_string(signal_type), status);
-        global_zigbee->set_timeout("zb_init", 1000, []() {
-          ZigbeeComponent::esp_zigbee_alarm_bdb_commissioning(EZB_BDB_MODE_INITIALIZATION);
-        });
-        App.wake_loop_threadsafe();
+        zigbee.schedule_commissioning_(EZB_BDB_MODE_INITIALIZATION, COMMISSIONING_RETRY_MS);
       }
     } break;
     case EZB_BDB_SIGNAL_STEERING: {
       ezb_bdb_comm_status_t status = *((ezb_bdb_comm_status_t *) ezb_app_signal_get_params(app_signal));
       if (status == EZB_BDB_STATUS_SUCCESS) {
-        steering_retry_count = 0;
         ezb_extpanid_t extended_pan_id;
         ezb_nwk_get_extended_panid(&extended_pan_id);
         ESP_LOGD(TAG, "Joined network successfully: PAN ID(0x%04hx, EXT: 0x%llx), Channel(%d), Short Address(0x%04hx)",
                  ezb_nwk_get_panid(), extended_pan_id.u64, ezb_nwk_get_current_channel(), ezb_nwk_get_short_address());
-        global_zigbee->joined_ = true;
-        global_zigbee->join_pending_ = true;
-        global_zigbee->enable_loop_soon_any_context();
+        zigbee.mark_joined_();
       } else {
-        ESP_LOGD(TAG, "Failed to join network with status(0x%02x)", status);
-        if (steering_retry_count < 10) {
-          steering_retry_count++;
-          global_zigbee->set_timeout("zb_init", 1000, []() {
-            ZigbeeComponent::esp_zigbee_alarm_bdb_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
-          });
-        } else {
-          global_zigbee->set_timeout("zb_init", 600 * 1000, []() {
-            ZigbeeComponent::esp_zigbee_alarm_bdb_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
-          });
-        }
-        App.wake_loop_threadsafe();
+        ESP_LOGW(TAG, "Failed to join Zigbee network (0x%02x), will retry", status);
+        zigbee.schedule_commissioning_(EZB_BDB_MODE_NETWORK_STEERING, COMMISSIONING_RETRY_MS);
       }
     } break;
     case EZB_ZDO_SIGNAL_LEAVE: {
       const ezb_zdo_signal_leave_params_t *leave_params =
           (const ezb_zdo_signal_leave_params_t *) ezb_app_signal_get_params(app_signal);
+      zigbee.joined_ = false;
+      zigbee.join_pending_ = false;
       if (leave_params->leave_type == EZB_ZDO_LEAVE_TYPE_RESET) {
         esp_zigbee_factory_reset();  // triggers a reboot
+      } else {
+        zigbee.schedule_commissioning_(EZB_BDB_MODE_INITIALIZATION, 0);
       }
-      global_zigbee->joined_ = false;
     } break;
     case EZB_NWK_SIGNAL_NETWORK_STATUS: {
       const ezb_nwk_signal_network_status_params_t *network_status_params =
           (const ezb_nwk_signal_network_status_params_t *) ezb_app_signal_get_params(app_signal);
       if (network_status_params->status == EZB_NWK_NETWORK_STATUS_PARENT_LINK_FAILURE) {
-        global_zigbee->joined_ = false;
+        if (!zigbee.joined_.exchange(false)) {
+          break;
+        }
+        zigbee.join_pending_ = false;
         ESP_LOGW(TAG, "Parent link failure, attempting rejoin");
         ezb_zdo_nwk_mgmt_leave_req_t leave_req = {
             .dst_nwk_addr = ezb_nwk_get_short_address(),
@@ -140,9 +147,12 @@ bool ZigbeeComponent::app_signal_handler(const ezb_app_signal_t *app_signal) {
                     .rejoin = true,
                 },
         };
-        // Send leave request to the network to rejoin
-        // triggers EZB_ZDO_SIGNAL_LEAVE signal first, then EZB_BDB_SIGNAL_DEVICE_REBOOT
-        ezb_zdo_nwk_mgmt_leave_req(&leave_req);
+        // Normally the leave signal starts the rejoin. Keep a timer in case that signal never arrives.
+        zigbee.schedule_commissioning_(EZB_BDB_MODE_INITIALIZATION, COMMISSIONING_TIMEOUT_MS);
+        auto result = ezb_zdo_nwk_mgmt_leave_req(&leave_req);
+        if (result != EZB_ERR_NONE) {
+          ESP_LOGW(TAG, "Zigbee leave-with-rejoin request failed (0x%x)", static_cast<unsigned>(result));
+        }
       } else {
         ESP_LOGD(TAG, "Zigbee APP Signal NETWORK_STATUS: 0x%02x", network_status_params->status);
       }
@@ -378,6 +388,7 @@ void ZigbeeComponent::setup() {
 
   // Start the Zigbee task with priority 1 to ensure main loop can still run even if Zigbee is busy
   xTaskCreate(ezb_task, "Zigbee_main", 4096, NULL, 1, NULL);
+  this->set_interval("zb_commissioning", 1000, [this]() { this->retry_commissioning_(); });
   this->disable_loop();  // loop is only needed for processing events, so disable until we join a network
 }
 
